@@ -1,0 +1,22 @@
+#!/bin/bash
+set -e
+TARGET="${1:-master}"
+SOURCE="${2:-develop}"
+
+git checkout "$TARGET"
+git merge --no-ff "$SOURCE" -m "merge: $SOURCE into $TARGET"
+
+# Bump de versión tras el merge, y commit aparte
+VERSION_FILE="src/environments/version.ts"
+CURRENT_VERSION=$(sed -n "s/.*version = '\([^']*\)'.*/\1/p" "$VERSION_FILE")
+IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
+
+case "$SOURCE" in
+  hotfix/*) PATCH=$((PATCH+1)); NEW="$MAJOR.$MINOR.$PATCH" ;;
+  feat/*|feature/*|develop) MINOR=$((MINOR+1)); PATCH=0; NEW="$MAJOR.$MINOR.$PATCH" ;;
+  *) echo "ℹ️ $SOURCE no requiere bump"; exit 0 ;;
+esac
+
+sed -i "s/version = '$CURRENT_VERSION'/version = '$NEW'/" "$VERSION_FILE"
+git add "$VERSION_FILE"
+git commit -m "chore: bump version to $NEW"
