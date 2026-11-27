@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODEL="qwen2.5-coder:7b"
+OLLAMA_URL="http://localhost:11434/api/generate"
+MAX_TOTAL=12000      # límite total de caracteres del contexto
+MAX_PER_NEW=2500     # límite por cada archivo nuevo sin trackear
+
+# 1) Si hay cambios staged, se usan solo esos (incluye archivos nuevos con git add)
+DIFF=$(git diff --cached)
+STATUS=$(git diff --cached --name-status)
+
+# 2) Si no hay staged: cambios sin stagear + archivos nuevos sin trackear
+if [ -z "$DIFF" ]; then
+    DIFF=$(git diff)
+    STATUS=$(git diff --name-status)
+
+    while IFS= read -r -d '' f; do
+        STATUS+=$'\n'"A	$f"
+        # --no-index devuelve exit 1 cuando hay diferencias, por eso el || true
+        # Si el archivo es binario, git imprime "Binary files ... differ"
+        NEW_DIFF=$({ git diff --no-index -- /dev/null "$f" || true; } | head -c "$MAX_PER_NEW" || true)
+        DIFF+=$'\n'"$NEW_DIFF"
+    done < <(git ls-files --others --exclude-standard -z)
+fi
+
+if [ -z "${DIFF//[[:space:]]/}" ]; then
+    echo "No hay cambios (ni archivos nuevos) para analizar."
+    exit 1
+fi
+
+DIFF_TRIMMED="${DIFF:0:$MAX_TOTAL}"
+
+PROMPT=$(cat <<EOP
+Genera un commit message claro, conciso y profesional en español siguiendo Conventional Commits (feat:, fix:, refactor:, chore:, style:, docs:).
+Responde ÚNICAMENTE con el mensaje de commit, sin explicaciones, sin comillas y sin bloques de código.
+Si hay archivos nuevos (status A), tenlos en cuenta en el mensaje.
+
+Resumen de archivos (A=nuevo, M=modificado, D=eliminado):
+$STATUS
+
+Diff:
+$DIFF_TRIMMED
+EOP
+)
+
+PAYLOAD=$(jq -n --arg model "$MODEL" --arg prompt "$PROMPT" '{
+  model: $model,
+  prompt: $prompt,
+  stream: false,
+  options: { temperature: 0.2 }
+}')
+
+RESPONSE=$(curl -sS -X POST "$OLLAMA_URL" \
+  -H "Content-Type: application/json" \
+  -d "$PAYLOAD")
+
+COMMIT_MSG=$(printf "%s" "$RESPONSE" | jq -r '.response // empty' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+
+if [ -z "$COMMIT_MSG" ]; then
+    echo "Error al obtener respuesta de Ollama."
+    exit 1
+fi
+
+printf "%s\n" "$COMMIT_MSG"
